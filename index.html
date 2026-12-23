@@ -35,10 +35,11 @@ details summary{cursor:pointer;font-weight:700}
 <div id="banner"></div>
 <div class="grid" id="cards"></div>
 <div id="train" class="sm mu" style="margin-bottom:8px">Loading history…</div>
+<div class="card"><h2>Last 15 guesses <select id="lf"><option value="0">5 + 15 min</option><option value="5">5 min</option><option value="15">15 min</option></select></h2><div id="l15s" class="sm" style="margin-bottom:8px">Waiting for history…</div><div class="scroll"><table id="l15"></table></div></div>
 <div class="card"><h2>Live chart <select id="tf"><option value="1">1m</option><option value="3">3m</option><option value="5">5m</option><option value="15">15m</option><option value="30">30m</option><option value="60">1h</option></select> <span class="sm">EMA9 · EMA21 · VWAP · Bollinger</span></h2><canvas id="chart"></canvas><div id="ohlc" class="sm mu"></div></div>
 <div class="card"><h2>Market analysis</h2><div class="scroll"><table id="tfs"></table></div><div id="flow" class="sm" style="margin-top:8px"></div></div>
 <div class="card"><h2>Exchanges</h2><div class="scroll"><table id="ex"></table></div></div>
-<div class="card"><h2>Forward record (paper trades)</h2><div class="scroll"><table id="stats"></table></div><div id="paper" class="sm" style="margin:8px 0"></div><div class="scroll"><table id="hist"></table></div><p style="margin-top:8px"><button id="csv">Export CSV</button></p></div>
+<div class="card"><h2>Forward record (paper trades)</h2><div class="scroll"><table id="stats"></table></div><div id="paper" class="sm" style="margin:8px 0"></div><div class="scroll"><table id="hist"></table></div><p style="margin-top:8px"><button id="csv" hidden>Export CSV</button></p></div>
 <div class="card"><h2>Backtest (unseen data)</h2><div id="bt" class="sm mu">Waiting for history…</div></div>
 <details class="card"><summary>Settlement rules & settings</summary>
  <label>Reference exchange <select id="s_ref"><option value="coinbase">Coinbase</option><option value="kraken">Kraken</option><option value="binance">Binance.US</option><option value="median">Median of all</option></select></label>
@@ -106,6 +107,7 @@ let asset=load('asset','BTC');$('asset').value=asset;
 const S=Object.assign({ref:'coinbase',off:0,mode:'last',tie:'loss',pay:80,stake:10,days:30},load('settings',{}));
 for(const k in S){const el=$('s_'+k);if(el){el.value=S[k];el.onchange=()=>{S[k]=el.type==='number'?+el.value:el.value;save('settings',S)}}}
 $('asset').onchange=e=>{save('asset',e.target.value);location.reload()};
+let replay=[];
 let records=load('rec_'+asset,[]),candles=[],models={},flow=[],skew=[];
 const now=()=>Date.now()+(skew.length?[...skew].sort((a,b)=>a-b)[skew.length>>1]:0);
 const usd=x=>x==null?'—':'$'+x.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -163,7 +165,19 @@ async function fit(){$('train').textContent='Training and calibrating the models
  const closed=candles.filter(c=>c.t+60<=now()/1000);
  for(const h of[5,15]){models[h]=E.train(E.dataset(closed,h));await new Promise(z=>setTimeout(z,20))}
  $('train').textContent=models[5]?`Models trained ${PT(now(),false)} PT on ${closed.length.toLocaleString()} Coinbase candles.`:'Not enough history to train. No probabilities will be shown.';
- renderBacktest()}
+ renderBacktest();
+ /* replay: model calls on recent past windows it was not trained on, used only until 15 live guesses are scored */
+ replay=[];const recent=closed.slice(-4200),at=new Map(recent.map(c=>[c.t,c]));
+ for(const h of[5,15])if(models[h])for(const s of E.dataset(recent,h).slice(-15)){const up=models[h].prob(s.x)>=.5,a=at.get(s.t),z=at.get(s.t+h*60-60);
+  replay.push({h,entryT:s.t*1000,expT:(s.t+h*60)*1000,dir:up?'UP':'DOWN',entry:a.o,exit:z.c,res:up===!!s.y?'win':'loss',replay:true})}
+ renderLast15()}
+function renderLast15(){const h=+$('lf').value,fit=r=>(!h||r.h===h)&&(r.res==='win'||r.res==='loss'),newest=(a,b)=>b.expT-a.expT;
+ const live=records.filter(fit).sort(newest).slice(0,15),old=replay.filter(r=>fit(r)&&!records.some(x=>x.h===r.h&&x.entryT===r.entryT)).sort(newest).slice(0,15-live.length);
+ const L=live.concat(old).sort(newest);if(!L.length)return;
+ const wins=l=>l.filter(r=>r.res==='win').length,side=d=>L.filter(r=>r.dir===d),went=r=>r.exit>r.entry?'UP':r.exit<r.entry?'DOWN':'FLAT';
+ $('l15s').innerHTML=`<div style="font-size:24px;font-weight:800">${wins(L)} right · ${L.length-wins(L)} wrong</div>Picked UP ${side('UP').length} times, right ${wins(side('UP'))}<br>Picked DOWN ${side('DOWN').length} times, right ${wins(side('DOWN'))}<br>Price actually went up ${L.filter(r=>went(r)==='UP').length}, down ${L.filter(r=>went(r)==='DOWN').length}<br>Live guesses: ${wins(live)} of ${live.length} right · Replay: ${wins(old)} of ${old.length} right<br><span class="mu">15 guesses is too few to prove skill. A coin flip gets 10 or more right about 15% of the time.</span>`;
+ $('l15').innerHTML='<tr><th>Time (PT)</th><th>TF</th><th>Picked</th><th>Went</th><th>Result</th><th>Source</th></tr>'+L.map(r=>`<tr><td>${PT(r.entryT,false)}</td><td>${r.h}m</td><td>${r.dir}</td><td>${went(r)}</td><td class="${r.res==='win'?'up':'dn'}">${r.res==='win'?'✓ WIN':'✗ LOSS'}</td><td>${r.replay?'replay':'live'}</td></tr>`).join('')}
+$('lf').onchange=renderLast15;
 async function reconcile(){try{const e=Math.floor(Date.now()/1000);const rows=await cbCandles(e-600,e);merge(rows.filter(c=>c.t+60<=e))}catch{}}
 
 /* ---------- predictions ---------- */
@@ -243,7 +257,7 @@ function renderAnalysis(){if(candles.length<60)return;const c=candles.slice(-420
  const px=Object.keys(feeds).filter(k=>fresh(k,5000)),med=px.length?px.map(k=>feeds[k].price).sort((a,b)=>a-b)[px.length>>1]:0;
  $('ex').innerHTML='<tr><th>Exchange</th><th>Price</th><th>vs median</th><th>Age</th></tr>'+Object.keys(feeds).map(k=>`<tr><td>${NAMES[k]}${k==='binance'?' (USDT)':''}</td><td>${usd(feeds[k].price)}</td><td>${med&&fresh(k,5000)?(feeds[k].price-med).toFixed(2):'—'}</td><td>${fmtAge(age(k))}</td></tr>`).join('')}
 const pct=(w,n)=>n?(w/n*100).toFixed(1)+'%':'—';
-function renderStats(){const t=now(),done=records.filter(r=>r.res==='win'||r.res==='loss');
+function renderStats(){renderLast15();const t=now(),done=records.filter(r=>r.res==='win'||r.res==='loss');
  const row=(n,l)=>{const w=l.filter(r=>r.res==='win').length;return`<tr><td>${n}</td><td>${l.length}</td><td>${w}</td><td>${l.length-w}</td><td>${pct(w,l.length)}</td></tr>`};
  $('stats').innerHTML='<tr><th>Group</th><th>Scored</th><th>Right</th><th>Wrong</th><th>Accuracy</th></tr>'+row('All',done)+row('5 min',done.filter(r=>r.h===5))+row('15 min',done.filter(r=>r.h===15))+
   [['Last hour',1],['24 hours',24],['7 days',168],['30 days',720]].map(([n,h])=>row(n,done.filter(r=>r.expT>t-h*36e5))).join('')+
