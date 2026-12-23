@@ -35,11 +35,13 @@ details summary{cursor:pointer;font-weight:700}
 <div id="banner"></div>
 <div class="grid" id="cards"></div>
 <div id="train" class="sm mu" style="margin-bottom:8px">Loading history…</div>
+<p style="margin-bottom:8px"><button id="dl">Save price history</button></p>
 <div class="card"><h2>Last 15 guesses <select id="lf"><option value="0">5 + 15 min</option><option value="5">5 min</option><option value="15">15 min</option></select></h2><div id="l15s" class="sm" style="margin-bottom:8px">Waiting for history…</div><div class="scroll"><table id="l15"></table></div></div>
 <div class="card"><h2>Live chart <select id="tf"><option value="1">1m</option><option value="3">3m</option><option value="5">5m</option><option value="15">15m</option><option value="30">30m</option><option value="60">1h</option></select> <span class="sm">EMA9 · EMA21 · VWAP · Bollinger</span></h2><canvas id="chart"></canvas><div id="ohlc" class="sm mu"></div></div>
 <div class="card"><h2>Market analysis</h2><div class="scroll"><table id="tfs"></table></div><div id="flow" class="sm" style="margin-top:8px"></div></div>
 <div class="card"><h2>Exchanges</h2><div class="scroll"><table id="ex"></table></div></div>
 <div class="card"><h2>Forward record (paper trades)</h2><div class="scroll"><table id="stats"></table></div><div id="paper" class="sm" style="margin:8px 0"></div><div class="scroll"><table id="hist"></table></div><p style="margin-top:8px"><button id="csv" hidden>Export CSV</button></p></div>
+<div class="card"><h2>Deeper analysis (past data the model did not train on)</h2><div id="deep" class="sm mu">Waiting for history…</div></div>
 <div class="card"><h2>Backtest (unseen data)</h2><div id="bt" class="sm mu">Waiting for history…</div></div>
 <details class="card"><summary>Settlement rules & settings</summary>
  <label>Reference exchange <select id="s_ref"><option value="coinbase">Coinbase</option><option value="kraken">Kraken</option><option value="binance">Binance.US</option><option value="median">Median of all</option></select></label>
@@ -89,7 +91,8 @@ function train(S){const n=S.length;if(n<400)return null;const i1=Math.floor(n*.6
  const base=va.reduce((a,s)=>a+s.y,0)/va.length;let ok=0,br=0,br0=0;const bk=[[.5,.52],[.52,.55],[.55,.6],[.6,1.01]].map(r=>({r,n:0,w:0}));
  for(const s of te){const p=prob(s.x),up=p>=.5,hit=+(up===!!s.y);ok+=hit;br+=(p-s.y)**2/te.length;br0+=(base-s.y)**2/te.length;const c=Math.max(p,1-p),k=bk.find(k=>c>=k.r[0]&&c<k.r[1]);k.n++;k.w+=hit}
  const acc=ok/te.length,zs=(acc-.5)/Math.sqrt(.25/te.length),up=te.reduce((a,s)=>a+s.y,0)/te.length;
- return{prob,n:te.length,acc,z:zs,brier:br,brier0:br0,upRate:up,edge:zs>1.96&&br<br0,buckets:bk,from:te[0].t,to:te[te.length-1].t}}
+ const rows=te.map(s=>({t:s.t,p:prob(s.x),y:s.y,x:s.x}));
+ return{prob,rows,n:te.length,acc,z:zs,brier:br,brier0:br0,upRate:up,edge:zs>1.96&&br<br0,buckets:bk,from:te[0].t,to:te[te.length-1].t}}
 const boundary=(ms,h)=>Math.floor(ms/(h*60000))*h*60000;
 function outcome(dir,entry,exit,tie){if(exit===entry){if(tie==='push')return'push';if(tie==='up')return dir==='UP'?'win':'loss';return'loss'}return(exit>entry)===(dir==='UP')?'win':'loss'}
 return{TFS,agg,ind,prep,featAt,dataset,train,boundary,outcome}})();
@@ -165,7 +168,7 @@ async function fit(){$('train').textContent='Training and calibrating the models
  const closed=candles.filter(c=>c.t+60<=now()/1000);
  for(const h of[5,15]){models[h]=E.train(E.dataset(closed,h));await new Promise(z=>setTimeout(z,20))}
  $('train').textContent=models[5]?`Models trained ${PT(now(),false)} PT on ${closed.length.toLocaleString()} Coinbase candles.`:'Not enough history to train. No probabilities will be shown.';
- renderBacktest();
+ renderBacktest();renderDeep();
  /* replay: model calls on recent past windows it was not trained on, used only until 15 live guesses are scored */
  replay=[];const recent=closed.slice(-4200),at=new Map(recent.map(c=>[c.t,c]));
  for(const h of[5,15])if(models[h])for(const s of E.dataset(recent,h).slice(-15)){const up=models[h].prob(s.x)>=.5,a=at.get(s.t),z=at.get(s.t+h*60-60);
@@ -234,6 +237,7 @@ function renderCards(){const t=now();
   <div class="dir ${cls}">${show.dir==='UP'?'▲ UP':'▼ DOWN'}</div>
   <div class="bar"><i style="width:${u}%"></i><b style="width:${100-u}%"></b></div>
   <div class="sm"><span class="up">Up ${u.toFixed(1)}%</span> · <span class="dn">Down ${(100-u).toFixed(1)}%</span></div>
+  <div style="font-weight:800;margin:4px 0">${show.edge&&Math.max(show.up,1-show.up)>1/(1+S.pay/100)?'<span class="up">OK FOR A PAPER TRADE</span>':'<span class="wn">SKIP · not worth betting</span>'}</div>
   <div><span class="badge ${show.conf==='LOW'?'wn':''}">${show.conf} CONFIDENCE</span> ${show.edge?'':'<span class="badge wn">NO PROVEN EDGE</span>'}</div>
   <div class="sm" style="margin-top:6px">${L?`Entry <b>${usd(L.entry)}</b><br>${PT(L.entryT)} → ${PT(L.expT)} PT<br>Expires in <b>${cd}</b>`:`Not locked. Locks in <b>${cd}</b><br>${PT(next)} → ${PT(next+h*60000)} PT`}</div>
   ${L&&P?`<div class="sm mu">Next window preview: <span class="${P.dir==='UP'?'up':'dn'}">${P.dir} ${(Math.max(P.up,1-P.up)*100).toFixed(1)}%</span></div>`:''}
@@ -265,8 +269,20 @@ function renderStats(){renderLast15();const t=now(),done=records.filter(r=>r.res
  let pl=0;for(const r of done)pl+=r.res==='win'?r.rule.stake*r.rule.pay/100:-r.rule.stake;
  $('paper').innerHTML=`Total recorded: ${records.length} · Paper profit/loss: <b class="${pl<0?'dn':'up'}">${pl<0?'-':''}${usd(Math.abs(pl))}</b><br>At a ${S.pay}% payout you need <b>${(100/(1+S.pay/100)).toFixed(1)}%</b> accuracy just to break even.`;
  $('hist').innerHTML='<tr><th>Entry (PT)</th><th>TF</th><th>Call</th><th>Prob.</th><th>Entry</th><th>Exit</th><th>Result</th></tr>'+records.slice(-20).reverse().map(r=>`<tr><td>${PT(r.entryT,false)}</td><td>${r.h}m</td><td>${r.dir}</td><td>${(Math.max(r.up,1-r.up)*100).toFixed(1)}%</td><td>${usd(r.entry)}</td><td>${usd(r.exit)}</td><td>${r.res||'open'}${r.src==='history'?' *':''}</td></tr>`).join('')}
+function renderDeep(){const need=100/(1+S.pay/100);
+ const line=(name,hits)=>{const n=hits.length;if(!n)return'';const w=hits.filter(Boolean).length,q=w/n,z=1.96,d=1+z*z/n,mid=(q+z*z/(2*n))/d,half=z*Math.sqrt(q*(1-q)/n+z*z/(4*n*n))/d,lo=(mid-half)*100,hi=(mid+half)*100;
+  const v=n<100?'<span class="mu">too few</span>':lo>need?'<span class="up">above break-even</span>':hi<need?'<span class="dn">loses money</span>':'<span class="wn">unproven</span>';
+  return`<tr><td>${name}</td><td>${n}</td><td>${(q*100).toFixed(1)}%</td><td>${lo.toFixed(0)}–${hi.toFixed(0)}%</td><td>${v}</td></tr>`};
+ const head=t=>`<tr><th>${t}</th><th>Tests</th><th>Right</th><th>Likely range</th><th>Verdict</th></tr>`;
+ const hour=t=>+new Date(t*1000).toLocaleString('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',hourCycle:'h23'});
+ $('deep').innerHTML=`<p style="margin-bottom:8px">Break-even at a ${S.pay}% payout: <b>${need.toFixed(1)}%</b>. A result counts only if its whole likely range (95%) is above that. With this many rows, one can look good by luck.</p>`+[5,15].map(h=>{const m=models[h];if(!m)return'';const R=m.rows,i=(h===5?2:3)*11+6,hit=r=>(r.p>=.5)===!!r.y,pick=f=>R.filter(f).map(hit);
+  const moved=R.filter(r=>r.x[i]!==0);
+  return`<p style="color:var(--tx);margin-top:10px"><b>${h} minute</b></p><div class="scroll"><table>${head('Model')}${line('All calls',R.map(hit))}${line('Only picks above break-even',pick(r=>Math.max(r.p,1-r.p)>need/100))}${line('UP calls',pick(r=>r.p>=.5))}${line('DOWN calls',pick(r=>r.p<.5))}${[.52,.55,.6].map(c=>line(`${Math.round(c*100)}%+ confidence`,pick(r=>Math.max(r.p,1-r.p)>=c))).join('')}
+  ${[0,6,12,18].map(a=>line(['Night 12–6a','Morning 6a–12p','Afternoon 12–6p','Evening 6p–12a'][a/6]+' PT',pick(r=>Math.floor(hour(r.t)/6)*6===a))).join('')}
+  ${head('Simple rule')}${line('Always UP',R.map(r=>!!r.y))}${line('Copy last candle',moved.map(r=>(r.x[i]>0)===!!r.y))}${line('Opposite of last candle',moved.map(r=>(r.x[i]<0)===!!r.y))}</table></div>`}).join('')}
 function renderBacktest(){$('bt').innerHTML=[5,15].map(h=>{const m=models[h];if(!m)return`<p>${h} min: not enough data.</p>`;
  return`<p style="color:var(--tx)"><b>${h} min:</b> ${pct(Math.round(m.acc*m.n),m.n)} right on ${m.n} unseen windows (${new Date(m.from*1000).toLocaleDateString()}–${new Date(m.to*1000).toLocaleDateString()}). ${m.edge?'<span class="up">Beat chance on this sample.</span>':'<span class="wn">Not distinguishable from a coin flip.</span>'}<br>Brier ${m.brier.toFixed(4)} vs ${m.brier0.toFixed(4)} baseline (lower is better).<br>${m.buckets.filter(k=>k.n).map(k=>`${k.r[0]*100|0}%+ calls: ${pct(k.w,k.n)} of ${k.n}`).join(' · ')}</p>`}).join('')+'<p>Train on the oldest 60%, calibrate on the next 20%, test on the newest 20%. Features use only candles closed before entry. Ties are excluded. No fees or price slippage are modelled.</p>'}
+$('dl').onclick=()=>{if(!models[5]){$('dl').textContent='Still loading, tap again shortly';return}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['time,open,high,low,close,volume\n'+candles.map(k=>[k.t,k.o,k.h,k.l,k.c,k.v].join()).join('\n')],{type:'text/csv'}));a.download=asset+'-prices.csv';document.body.appendChild(a);a.click();a.remove();$('dl').textContent='Save price history'};
 $('csv').onclick=()=>{const cols=['entryT','expT','lockedT','h','dir','up','conf','entry','exit','res','src'];const out=[cols.join()].concat(records.map(r=>cols.map(c=>/T$/.test(c)?new Date(r[c]).toISOString():r[c]??'').join())).join('\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([out],{type:'text/csv'}));a.download='btc-pulse.csv';a.click()};
 
 /* ---------- chart ---------- */
